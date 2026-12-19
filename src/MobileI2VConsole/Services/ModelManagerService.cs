@@ -43,7 +43,8 @@ public class ModelManagerService : IModelManager, IDisposable
             {
                 ModelName = model.Name,
                 DownloadProgress = 0,
-                IsDownloaded = true,
+                // Do not assume model files are present before checking storage.
+                IsDownloaded = false,
                 IsLoaded = false
             };
         }
@@ -204,23 +205,17 @@ public class ModelManagerService : IModelManager, IDisposable
 
     public async Task<string> GetModelPathAsync(string modelName)
     {
-        var cachePath = Path.Combine(FileSystem.CacheDirectory, modelName);
-
-        if (!File.Exists(cachePath))
-        {
-            using var asset = await FileSystem.OpenAppPackageFileAsync(modelName);
-            using var file = File.Create(cachePath);
-            await asset.CopyToAsync(file);
-        }
-
-        return cachePath;
-        //Path.Combine(_fileService.GetModelsDirectory(), modelName);
+        // Use the same directory as DownloadModelsAsync so downloaded files
+        // can be found when the ONNX session is created.
+        await _fileService.InitializeAsync();
+        return Path.Combine(_fileService.GetModelsDirectory(), modelName);
     }
 
     // Synchronous wrapper used in unit tests / legacy callers
     public string GetModelPath(string modelName)
     {
-        return Path.Combine(FileSystem.CacheDirectory, modelName);
+        // Keep this path consistent with the asynchronous method above.
+        return Path.Combine(_fileService.GetModelsDirectory(), modelName);
     }
 
     public IReadOnlyList<ModelStatus> GetAllStatus() =>
