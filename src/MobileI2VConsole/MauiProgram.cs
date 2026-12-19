@@ -3,7 +3,6 @@ using MobileI2VConsole.Converters;
 using MobileI2VConsole.Services;
 using MobileI2VConsole.ViewModels;
 using MobileI2VConsole.Views;
-using Microsoft.Extensions.Logging;
 
 namespace MobileI2VConsole;
 
@@ -12,6 +11,7 @@ public static class MauiProgram
     public static MauiApp CreateMauiApp()
     {
         var builder = MauiApp.CreateBuilder();
+
         builder
             .UseMauiApp<App>()
             .UseMauiCommunityToolkit()
@@ -40,15 +40,17 @@ public static class MauiProgram
         builder.Services.AddTransient<ResultViewModel>();
 
         // Pages
-        builder.Services.AddTransient<Views.HomePage>();
-        builder.Services.AddTransient<Views.GenerationPage>();
-        builder.Services.AddTransient<Views.ResultPage>();
+        builder.Services.AddTransient<HomePage>();
+        builder.Services.AddTransient<GenerationPage>();
+        builder.Services.AddTransient<ResultPage>();
+
+        // Shell is created by dependency injection and resolves HomePage.
+        builder.Services.AddSingleton<AppShell>();
 
         // Converters
         builder.Services.AddSingleton<InverseBoolConverter>();
         builder.Services.AddSingleton<NotNullToBoolConverter>();
 
-// Debug logging omitted - AddDebug requires Microsoft.Extensions.Logging.Debug package
 
         return builder.Build();
     }
