@@ -2,8 +2,14 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using MobileI2VConsole.Models;
 using MobileI2VConsole.Services;
+using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.IO;
+using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
+using Microsoft.Maui.Controls;
 using Microsoft.Maui.Storage;
 
 namespace MobileI2VConsole.ViewModels;
@@ -39,51 +45,80 @@ public partial class HomeViewModel : ObservableObject
 
     public bool IsDownloadNeeded => !IsModelDownloaded;
 
-    partial void OnIsModelDownloadedChanged(bool value) => OnPropertyChanged(nameof(IsDownloadNeeded));
+    partial void OnIsModelDownloadedChanged(bool value)
+        => OnPropertyChanged(nameof(IsDownloadNeeded));
 
-    public HomeViewModel(IMediaPickerService mediaPicker, IFileService fileService, IModelManager modelManager)
+    public HomeViewModel(
+        IMediaPickerService mediaPicker,
+        IFileService fileService,
+        IModelManager modelManager)
     {
         _mediaPicker = mediaPicker;
         _fileService = fileService;
         _modelManager = modelManager;
-        LoadPromptTemplates();
-        _ = CheckAndExtractModelsAsync();
+
+        // Do not block the UI thread while reading packaged resources.
+        _ = InitializeAsync();
+    }
+
+    private async Task InitializeAsync()
+    {
+        await LoadPromptTemplatesAsync();
+        await CheckAndExtractModelsAsync();
+    }
+
+    private async Task LoadPromptTemplatesAsync()
+    {
+        try
+        {
+            using var stream = await FileSystem.OpenAppPackageFileAsync("PromptTemplates.json");
+            using var reader = new StreamReader(stream);
+            var json = await reader.ReadToEndAsync();
+            var templates = JsonSerializer.Deserialize<List<PromptTemplate>>(json);
+
+            if (templates != null && templates.Count > 0)
+            {
+                PromptTemplates.Clear();
+                foreach (var template in templates)
+                    PromptTemplates.Add(template);
+            }
+
+            if (PromptTemplates.Count == 0)
+                AddFallbackPromptTemplates();
+        }
+        catch
+        {
+            // The JSON resource may be absent from the package; keep the app usable.
+            AddFallbackPromptTemplates();
+        }
+    }
+
+    private void AddFallbackPromptTemplates()
+    {
+        if (PromptTemplates.Count > 0)
+            return;
+
+        PromptTemplates.Add(new PromptTemplate
+        {
+            Name = "Gentle Motion",
+            Prompt = "gentle motion, smooth and subtle movement",
+            Icon = "🌊"
+        });
+
+        PromptTemplates.Add(new PromptTemplate
+        {
+            Name = "Cinematic Pan",
+            Prompt = "cinematic panning shot, slow camera movement",
+            Icon = "🎬"
+        });
     }
 
     partial void OnSelectedImagePathChanged(string? value)
     {
-        if (value != null && File.Exists(value))
-        {
+        if (!string.IsNullOrWhiteSpace(value) && File.Exists(value))
             ImagePreview = ImageSource.FromFile(value);
-        }
-    }
-
-    private void LoadPromptTemplates()
-    {
-        try
-        {
-            // Try loading from embedded resource
-            var assembly = typeof(HomeViewModel).Assembly;
-            using var stream = FileSystem.OpenAppPackageFileAsync("PromptTemplates.json").Result;
-            if (stream != null)
-            {
-                using var reader = new StreamReader(stream);
-                var json = reader.ReadToEnd();
-                var templates = JsonSerializer.Deserialize<List<PromptTemplate>>(json);
-                if (templates != null)
-                {
-                    PromptTemplates.Clear();
-                    foreach (var t in templates)
-                        PromptTemplates.Add(t);
-                }
-            }
-        }
-        catch(Exception ex)
-        {
-            // Fallback defaults
-            PromptTemplates.Add(new PromptTemplate { Name = "Gentle Motion", Prompt = "gentle motion, smooth and subtle movement", Icon = "🌊" });
-            PromptTemplates.Add(new PromptTemplate { Name = "Cinematic Pan", Prompt = "cinematic panning shot, slow camera movement", Icon = "🎬" });
-        }
+        else
+            ImagePreview = null;
     }
 
     [RelayCommand]
@@ -91,9 +126,7 @@ public partial class HomeViewModel : ObservableObject
     {
         var result = await _mediaPicker.PickImageAsync();
         if (result != null)
-        {
             SelectedImagePath = result.FullPath;
-        }
     }
 
     [RelayCommand]
@@ -101,22 +134,26 @@ public partial class HomeViewModel : ObservableObject
     {
         var result = await _mediaPicker.CaptureImageAsync();
         if (result != null)
-        {
             SelectedImagePath = result.FullPath;
-        }
     }
 
     [RelayCommand]
     private void ApplyTemplate(PromptTemplate template)
     {
-        PromptText = template.Prompt;
+        if (template != null)
+            PromptText = template.Prompt;
     }
 
     [RelayCommand]
     private async Task DownloadModelsAsync()
     {
+        if (IsDownloading)
+            return;
+
         IsDownloading = true;
-        DownloadStatusText = "Downloading models...";
+        DownloadProgress = 0;
+        DownloadStatusText = "Downloading AI models...";
+
         try
         {
             var progress = new Progress<ModelStatus>(status =>
@@ -125,15 +162,18 @@ public partial class HomeViewModel : ObservableObject
                 DownloadStatusText = $"Downloading {status.ModelName}... {status.DownloadProgress:P0}";
             });
 
-            var success = true;// all models are bundled in assets, so no download is needed. //await _modelManager.DownloadModelsAsync(progress);
-            if (success)
-            {
-                IsModelDownloaded = true;
-                DownloadStatusText = "All models ready";
-            }
+            // Perform the real model download; do not report success without downloading.
+            var success = await _modelManager.DownloadModelsAsync(progress);
+            var statuses = _modelManager.GetAllStatus();
+            IsModelDownloaded = success && statuses.Any() && statuses.All(status => status.IsDownloaded);
+
+            DownloadStatusText = IsModelDownloaded
+                ? "All models ready"
+                : "Some models are still missing. Please try downloading again.";
         }
         catch (Exception ex)
         {
+            IsModelDownloaded = false;
             DownloadStatusText = $"Download failed: {ex.Message}";
         }
         finally
@@ -145,7 +185,7 @@ public partial class HomeViewModel : ObservableObject
     [RelayCommand]
     private async Task GenerateAsync()
     {
-        if (string.IsNullOrEmpty(SelectedImagePath))
+        if (string.IsNullOrWhiteSpace(SelectedImagePath) || !File.Exists(SelectedImagePath))
         {
             await Shell.Current.DisplayAlert("No Image", "Please select an image first.", "OK");
             return;
@@ -153,8 +193,10 @@ public partial class HomeViewModel : ObservableObject
 
         if (!IsModelDownloaded)
         {
-            await Shell.Current.DisplayAlert("Models Not Ready", 
-                "Please download the AI models first.", "OK");
+            await Shell.Current.DisplayAlert(
+                "Models Not Ready",
+                "Please download the AI models first.",
+                "OK");
             return;
         }
 
@@ -164,6 +206,8 @@ public partial class HomeViewModel : ObservableObject
             Prompt = PromptText,
             Width = 1280,
             Height = 720,
+            // The base project currently produces 17 frames. Ten-second output
+            // needs a separate generation/pipeline change and is not enabled here.
             FrameCount = 17,
             Fps = 17,
             DiffusionSteps = 2
@@ -182,34 +226,24 @@ public partial class HomeViewModel : ObservableObject
         await CheckAndExtractModelsAsync();
     }
 
-    private async Task CheckAndExtractModelsAsync()
+    private Task CheckAndExtractModelsAsync()
     {
-        var statuses = _modelManager.GetAllStatus();
-        if (statuses.All(s => s.IsDownloaded))
-        {
-            IsModelDownloaded = true;
-            DownloadStatusText = "All models ready";
-            return;
-        }
-
-        // Try extracting bundled models from app package (Resources/Raw)
-        DownloadStatusText = "Extracting bundled models...";
         try
         {
-            var success = await _modelManager.DownloadModelsAsync(null);
-            if (success)
-            {
-                IsModelDownloaded = true;
-                DownloadStatusText = "All models ready";
-            }
-            else
-            {
-                DownloadStatusText = "Models need to be downloaded";
-            }
+            // Check status only at startup. Large model downloads happen only
+            // when the user explicitly presses the Download Models command.
+            var statuses = _modelManager.GetAllStatus();
+            IsModelDownloaded = statuses.Any() && statuses.All(status => status.IsDownloaded);
+            DownloadStatusText = IsModelDownloaded
+                ? "All models ready"
+                : "Models need to be downloaded";
         }
         catch
         {
+            IsModelDownloaded = false;
             DownloadStatusText = "Models need to be downloaded";
         }
+
+        return Task.CompletedTask;
     }
 }
