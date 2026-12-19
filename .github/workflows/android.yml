@@ -1,0 +1,60 @@
+
+name: Build AI Dunia Ceria Anak APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Ambil kode aplikasi
+        uses: actions/checkout@v7
+
+      - name: Siapkan .NET 10
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Siapkan Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android workload
+        run: dotnet workload install maui-android
+
+      - name: Periksa lingkungan
+        run: |
+          dotnet --info
+          java -version
+          echo "Android SDK: $ANDROID_HOME"
+
+      - name: Restore aplikasi
+        run: dotnet restore src/MobileI2VConsole/MobileI2VConsole.csproj
+
+      - name: Build APK
+        run: dotnet publish src/MobileI2VConsole/MobileI2VConsole.csproj -f net10.0-android -c Debug -p:AndroidPackageFormat=apk
+
+      - name: Siapkan file APK
+        run: |
+          mkdir -p output-apk
+          find src/MobileI2VConsole/bin/Debug/net10.0-android -type f -name '*.apk' -exec cp {} output-apk/ \;
+          test -n "$(find output-apk -name '*.apk' -print -quit)"
+
+      - name: Simpan APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: AI-Dunia-Ceria-Anak-APK
+          path: output-apk/*.apk
+          if-no-files-found: error
+          retention-days: 7
